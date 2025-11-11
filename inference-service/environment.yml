@@ -1,0 +1,19 @@
+name: inference-service
+channels:
+  - defaults
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pytorch-cpu
+  - pip
+  - pip:
+    - fastapi[standard]
+    - uvicorn
+    - pika
+    - transformers[torch]
+    - torchmetrics
+    - mlflow
+    - psycopg2-binary
+    - datasets
+    - prometheus_fastapi_instrumentator
+    - python-logging-loki

@@ -1,0 +1,254 @@
+variables:
+  BASTION_IP: "194.171.202.235"
+  VM_IP: "10.10.1.194" # As provided by Digital Lab
+  VM_USER: deploy
+
+image: finalgene/openssh
+
+stages:
+  - build
+  - setup
+  - create_artifacts
+  - update
+  - validate_data
+  - training
+  - test
+  - clean
+
+.dvc_checkout:
+  before_script:
+    - apt-get update && apt-get install -y git
+    - pip install dvc[gdrive]
+    - git fetch --all
+    - git checkout $CI_COMMIT_REF_NAME
+    - dvc remote add -d mlsdo $DVC_REMOTE
+    - dvc remote default mlsdo
+    - dvc remote modify mlsdo gdrive_use_service_account true
+    - echo "$GDRIVE_SERVICE_ACCOUNT_JSON" > service_account.json
+    - dvc remote modify mlsdo gdrive_service_account_json_file_path service_account.json
+
+.setup_ssh:
+  before_script:
+    - eval $(ssh-agent -s)
+    - chmod 400 "$SSH_PRIVATE_KEY"
+    - ssh-add "$SSH_PRIVATE_KEY"
+    - mkdir -p ~/.ssh
+    - chmod 700 ~/.ssh
+    - ssh-keyscan -H $BASTION_IP
+    - ssh-keyscan -H $BASTION_IP >> ~/.ssh/known_hosts
+    - ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -J $VM_USER@$BASTION_IP $VM_USER@$VM_IP "ssh-keyscan -H $VM_IP" >> ~/.ssh/known_hosts
+
+.update_app_image:
+  before_script:
+    - ssh -J $VM_USER@$BASTION_IP $VM_USER@$VM_IP "docker login -u gitlab-ci-token -p $CI_JOB_TOKEN $CI_REGISTRY"
+    - ssh -J $VM_USER@$BASTION_IP $VM_USER@$VM_IP "docker pull $CI_REGISTRY_IMAGE:backend-latest"
+    - ssh -J $VM_USER@$BASTION_IP $VM_USER@$VM_IP "docker pull $CI_REGISTRY_IMAGE:frontend-latest"
+    - ssh -J $VM_USER@$BASTION_IP $VM_USER@$VM_IP "docker pull $CI_REGISTRY_IMAGE:mlflow-latest"
+    - ssh -J $VM_USER@$BASTION_IP $VM_USER@$VM_IP "docker pull $CI_REGISTRY_IMAGE:data-validation-latest"
+    - ssh -J $VM_USER@$BASTION_IP $VM_USER@$VM_IP "docker pull $CI_REGISTRY_IMAGE:inference-latest"
+    - ssh -J $VM_USER@$BASTION_IP $VM_USER@$VM_IP "docker pull $CI_REGISTRY_IMAGE:model-training-latest"
+
+build_backend:
+  stage: build
+  image: docker:20.10.16
+  services:
+    - docker:20.10.16-dind
+  before_script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login $CI_REGISTRY -u $CI_REGISTRY_USER --password-stdin
+  script:
+    - cd backend
+    - docker build -t "$CI_REGISTRY_IMAGE:backend-latest" .
+    - docker push "$CI_REGISTRY_IMAGE:backend-latest"
+  only:
+    changes:
+      - backend/**/*
+
+build_inference:
+  stage: build
+  image: docker:20.10.16
+  services:
+    - docker:20.10.16-dind
+  before_script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login $CI_REGISTRY -u $CI_REGISTRY_USER --password-stdin
+  script:
+    - cd inference-service
+    - docker build -t "$CI_REGISTRY_IMAGE:inference-latest" .
+    - docker push "$CI_REGISTRY_IMAGE:inference-latest"
+  only:
+    changes:
+      - inference-service/**/*
+
+build_frontend:
+  stage: build
+  image: docker:20.10.16
+  services:
+    - docker:20.10.16-dind
+  before_script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login $CI_REGISTRY -u $CI_REGISTRY_USER --password-stdin
+  script:
+    - cd frontend
+    - docker build --no-cache -t "$CI_REGISTRY_IMAGE:frontend-latest" .
+    - docker push "$CI_REGISTRY_IMAGE:frontend-latest"
+  only:
+    changes:
+      - frontend/**/*
+
+build_mlflow:
+  stage: build
+  image: docker:20.10.16
+  services:
+    - docker:20.10.16-dind
+  before_script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login $CI_REGISTRY -u $CI_REGISTRY_USER --password-stdin
+  script:
+    - cd mlflow-docker
+    - docker build -t "$CI_REGISTRY_IMAGE:mlflow-latest" .
+    - docker push "$CI_REGISTRY_IMAGE:mlflow-latest"
+  only:
+    changes:
+      - mlflow-docker/**
+  
+build_data-validation:
+  stage: build
+  image: docker:20.10.16
+  services:
+    - docker:20.10.16-dind
+  before_script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login $CI_REGISTRY -u $CI_REGISTRY_USER --password-stdin
+  script:
+    - cd data-validation
+    - docker build -t "$CI_REGISTRY_IMAGE:data-validation-latest" .
+    - docker push "$CI_REGISTRY_IMAGE:data-validation-latest"
+  only:
+    changes:
+      - data-validation/**
+
+build_model-training:
+  stage: build
+  image: docker:20.10.16
+  services:
+    - docker:20.10.16-dind
+  before_script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login $CI_REGISTRY -u $CI_REGISTRY_USER --password-stdin
+  script:
+    - cd model-training
+    - docker build -t "$CI_REGISTRY_IMAGE:model-training-latest" .
+    - docker push "$CI_REGISTRY_IMAGE:model-training-latest"
+  only:
+    changes:
+      - model-training/**
+
+setup_infra:
+  stage: setup
+  extends: .setup_ssh
+  before_script:
+    - !reference [.setup_ssh, before_script]
+    - !reference [.update_app_image, before_script]
+  script:
+    - which rsync || ( apk add --update rsync )
+    - rsync -rtvz --verbose --exclude 'volumes' --exclude '*.log' --exclude '*.lock' -e "ssh -J $VM_USER@$BASTION_IP" . $VM_USER@$VM_IP:/home/$VM_USER/app
+    - ssh -J $VM_USER@$BASTION_IP $VM_USER@$VM_IP "
+        echo 'FRONTEND_BACKEND_URL=${BACKEND_URL}' > /home/$VM_USER/app/.env &&
+        echo 'DATABASE_URL=${DATABASE_URL}' >> /home/$VM_USER/app/.env &&
+        echo 'POSTGRES_URL=${POSTGRES_URL}' >> /home/$VM_USER/app/.env &&
+        echo 'MLFLOW_MODEL_NAME=${MLFLOW_MODEL_NAME}' >> /home/$VM_USER/app/.env &&
+        echo 'MLFLOW_TRACKING_URL=${MLFLOW_TRACKING_URL}' >> /home/$VM_USER/app/.env &&
+        echo 'MODEL_NAME=${MODEL_NAME}' >> /home/$VM_USER/app/.env &&
+        echo 'POSTGRES_DATABASE_USER=${POSTGRES_DATABASE_USER}' >> /home/$VM_USER/app/.env &&
+        echo 'POSTGRES_DATABASE_PASSWORD=${POSTGRES_DATABASE_PASSWORD}' >> /home/$VM_USER/app/.env &&
+        echo 'POSTGRES_DATABASE_DB=${POSTGRES_DATABASE_DB}' >> /home/$VM_USER/app/.env &&
+        echo 'POSTGRES_MLFLOW_URL=${POSTGRES_MLFLOW_URL}' >> /home/$VM_USER/app/.env &&
+        echo 'POSTGRES_MLFLOW_USER=${POSTGRES_MLFLOW_USER}' >> /home/$VM_USER/app/.env &&
+        echo 'POSTGRES_MLFLOW_PASSWORD=${POSTGRES_MLFLOW_PASSWORD}' >> /home/$VM_USER/app/.env &&
+        echo 'POSTGRES_MLFLOW_DB=${POSTGRES_MLFLOW_DB}' >> /home/$VM_USER/app/.env &&
+        echo 'JOB_DONE_QUEUE=${JOB_DONE_QUEUE}' >> /home/$VM_USER/app/.env &&
+        echo 'JOB_QUEUE=${JOB_QUEUE}' >> /home/$VM_USER/app/.env &&
+        echo 'RABBITMQ_HOST=${RABBITMQ_HOST}' >> /home/$VM_USER/app/.env &&
+        echo 'RABBITMQ_DEFAULT_USER=${RABBITMQ_DEFAULT_USER}' >> /home/$VM_USER/app/.env &&
+        echo 'RABBITMQ_DEFAULT_PASS=${RABBITMQ_DEFAULT_PASS}' >> /home/$VM_USER/app/.env &&
+        echo 'GF_SECURITY_ADMIN_USER'=${GF_SECURITY_ADMIN_USER} >> /home/$VM_USER/app/.env &&
+        echo 'GF_SECURITY_ADMIN_PASSWORD'=${GF_SECURITY_ADMIN_PASSWORD} >> /home/$VM_USER/app/.env &&
+        echo 'LOKI_ENDPOINT'=${LOKI_ENDPOINT} >> /home/$VM_USER/app/.env &&
+        cd /home/$VM_USER/app &&
+        docker compose down &&
+        docker compose up -d"
+  
+create_data_artifacts:
+  stage: create_artifacts
+  image: python:3.10
+  before_script:
+    - !reference [.dvc_checkout, before_script] 
+  script:
+    - dvc pull --remote mlsdo 
+    - tar -czvf data.tar.gz data
+  artifacts:
+    paths:
+      - data.tar.gz
+    expire_in: 1 week  # Keep the artifact for 1 week
+  only:
+    changes:
+      - data/**
+  
+update_data:
+  stage: update
+  extends: .setup_ssh
+  script:
+    - which rsync || ( apk add --update rsync )
+    - rsync -rtvz --verbose data.tar.gz -e "ssh -J $VM_USER@$BASTION_IP" data.tar.gz $VM_USER@$VM_IP:/home/$VM_USER/app/
+    - ssh -J $VM_USER@$BASTION_IP $VM_USER@$VM_IP "tar -xzvf /home/$VM_USER/app/data.tar.gz -C /home/$VM_USER/app/"
+    - ssh -J $VM_USER@$BASTION_IP $VM_USER@$VM_IP "docker start $POSTGRES_CONTAINER_NAME && docker exec -i $POSTGRES_CONTAINER_NAME psql -U $POSTGRES_DATABASE_USER -d $POSTGRES_DATABASE_DB < /home/$VM_USER/app/data/db_dump.sql"
+  only:
+    changes:
+      - data/**
+
+
+validate_data:
+  stage: validate_data
+  before_script:
+    - !reference [.setup_ssh, before_script]
+  script:
+    - ssh -J $VM_USER@$BASTION_IP $VM_USER@$VM_IP "docker stop ppl-validate_data || true && docker rm ppl-validate_data || true"
+    - ssh -J $VM_USER@$BASTION_IP $VM_USER@$VM_IP "docker run --name ppl-validate_data --network mlops_main-network -v /home/$VM_USER/app/data:/data --env-file /home/$VM_USER/app/.env $CI_REGISTRY_IMAGE:data-validation-latest python data_validator.py"
+  only:
+    changes:
+      - data-validation/**
+      - data/**
+
+train_model:
+  stage: training
+  before_script:
+    - !reference [.setup_ssh, before_script]
+  script:
+    - ssh -J $VM_USER@$BASTION_IP $VM_USER@$VM_IP "docker stop ppl-train || true && docker rm ppl-train || true"
+    - ssh -J $VM_USER@$BASTION_IP $VM_USER@$VM_IP "docker run --name ppl-train --network mlops_main-network --env-file /home/$VM_USER/app/.env $CI_REGISTRY_IMAGE:model-training-latest python model_trainer.py"
+  only:
+    changes:
+      - model-training/**
+      - data/**
+      - data-validation/**
+
+test_api:
+  stage: test
+  before_script:
+    - !reference [.setup_ssh, before_script]
+  script:
+    - ssh -J $VM_USER@$BASTION_IP $VM_USER@$VM_IP "docker exec -i ml-backend python -m pytest -v"
+    - ssh -J $VM_USER@$BASTION_IP $VM_USER@$VM_IP "docker exec -i ml-backend python -m pylint --exit-zero ."
+  only:
+    changes:
+      - backend/**/*
+
+
+clean_docker_containers:
+  stage: clean
+  before_script:
+    - !reference [.setup_ssh, before_script]
+  script:
+    - ssh -J $VM_USER@$BASTION_IP $VM_USER@$VM_IP "docker container prune -f"
+
+clean_docker_images:
+  stage: clean
+  before_script: 
+   - !reference [.setup_ssh, before_script]
+  script: 
+    - ssh -J $VM_USER@$BASTION_IP $VM_USER@$VM_IP "docker image prune -f"

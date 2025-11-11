@@ -1,0 +1,21 @@
+FROM mambaorg/micromamba:debian12-slim
+
+WORKDIR /app
+
+USER root
+
+RUN mkdir -p /app && chmod -R 777 /app
+
+COPY environment.yml .
+
+RUN apt-get update && \
+    apt-get install -y libgl1-mesa-glx && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN micromamba install -y -n base -f environment.yml && micromamba clean --all --yes
+
+COPY . .
+
+EXPOSE 8090
+
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8090", "--reload"]

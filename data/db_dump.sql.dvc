@@ -1,0 +1,5 @@
+outs:
+- md5: 8fc6c6dbeb927c8924b393523ef88e5f
+  size: 1982797216
+  hash: md5
+  path: db_dump.sql

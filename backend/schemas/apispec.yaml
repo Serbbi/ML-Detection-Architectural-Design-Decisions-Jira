@@ -1,0 +1,169 @@
+openapi: 3.1.0
+info:
+  title: FastAPI
+  version: 0.1.0
+paths:
+  "/hello/":
+    get:
+      summary: Read Hello
+      operationId: read_hello_hello__get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+  "/search/":
+    get:
+      summary: Search Keywords
+      operationId: search_keywords_search__get
+      parameters:
+      - name: query
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Query
+      - name: page_query
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          default: 1
+          title: Page Query
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+  "/issue/":
+    post:
+      summary: Predict Issues
+      operationId: predict_issues_issue__post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              items:
+                "$ref": "#/components/schemas/IssueSchema"
+              type: array
+              title: Issues
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HTTPValidationError"
+   "/ws/jobs":
+    description: WebSocket endpoint for real-time updates.
+    parameters:
+    get:
+      summary: WebSocket connection
+      description: |
+        Establish a WebSocket connection to receive updates.
+      responses:
+        '101':
+          description: Switching Protocols (WebSocket handshake successful)
+        '400':
+          description: Bad Request (Invalid parameters)
+
+components:
+  schemas:
+    Fields:
+      properties:
+        description:
+          type: string
+          title: Description
+          description: Description of the issue
+        summary:
+          type: string
+          title: Summary
+          description: Summary of the issue
+      type: object
+      required:
+      - description
+      - summary
+      title: Fields
+    HTTPValidationError:
+      properties:
+        detail:
+          items:
+            "$ref": "#/components/schemas/ValidationError"
+          type: array
+          title: Detail
+      type: object
+      title: HTTPValidationError
+    IssueSchema:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: ID of the issue
+        expand:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Expand
+          description: CSV list of expandable fields
+        self:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Self
+          description: Link to the issue
+        key:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Key
+          description: Key of the issue
+        fields:
+          "$ref": "#/components/schemas/Fields"
+          description: Fields associated with the issue
+      type: object
+      required:
+      - id
+      - expand
+      - self
+      - key
+      - fields
+      title: IssueSchema
+    ValidationError:
+      properties:
+        loc:
+          items:
+            anyOf:
+            - type: string
+            - type: integer
+          type: array
+          title: Location
+        msg:
+          type: string
+          title: Message
+        type:
+          type: string
+          title: Error Type
+      type: object
+      required:
+      - loc
+      - msg
+      - type
+      title: ValidationError

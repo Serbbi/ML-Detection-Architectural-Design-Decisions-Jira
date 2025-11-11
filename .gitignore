@@ -1,0 +1,10 @@
+# data/
+__pycache__
+.env
+/.dvc
+volumes/
+mlruns/
+training_logs/
+.pytest_cache/
+
+MLFLOW_TRACKING_URL

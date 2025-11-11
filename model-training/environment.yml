@@ -1,0 +1,16 @@
+name: mlops
+channels:
+  - defaults
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pytorch-cpu
+  - pip
+  - pip:
+    - datasets
+    - accelerate
+    - transformers[torch]
+    - torchmetrics
+    - psycopg2-binary
+    - mlflow
+    - scikit-learn
